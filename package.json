@@ -1,0 +1,14 @@
+{
+  "name": "pentice-booking-confirmation",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=26 <27" },
+  "scripts": {
+    "dev": "node --watch backend/src/server.ts",
+    "start": "node backend/src/server.ts",
+    "test": "node --test backend/test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": { "express": "5.3.0" },
+  "devDependencies": { "@types/express": "^5.0.0", "@types/node": "^26.0.0", "typescript": "5.9.3" }
+}
