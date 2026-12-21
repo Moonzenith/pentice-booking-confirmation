@@ -64,7 +64,7 @@ export function bookingRoutes(store: BookingStore) {
   return router;
 }
 
-const handleErrors: ErrorRequestHandler = (error, _req, res, _next) => {
+export const handleErrors: ErrorRequestHandler = (error, _req, res, _next) => {
   // express.json() rejects unreadable bodies with a 4xx status (malformed JSON 400, oversized 413).
   const status: unknown = error?.status ?? error?.statusCode;
   if (typeof status === 'number' && status >= 400 && status < 500) {

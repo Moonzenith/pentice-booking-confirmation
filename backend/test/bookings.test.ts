@@ -1,27 +1,14 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
 import * as fsp from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createApp } from '../src/app.ts';
 import { BookingStore, type SnapshotFs } from '../src/booking-store.ts';
+import { listen, scriptedCodes, tempDataDir } from './helpers.ts';
 
 const SNAPSHOT = 'bookings.json';
 const guest = 'guest@example.test';
 const otherGuest = 'other@example.test';
-
-/** Test-only code generator: hands out the given codes in order and records each call. */
-function scriptedCodes(...codes: string[]) {
-  const calls: string[] = [];
-  const next = () => {
-    const code = codes[calls.length];
-    if (code === undefined) throw new Error('scripted code generator exhausted');
-    calls.push(code);
-    return code;
-  };
-  return { next, calls };
-}
 
 /** Delays every snapshot write so concurrent requests overlap while a mutation is in flight. */
 function slowWrites(ms: number): SnapshotFs {
@@ -34,45 +21,7 @@ function slowWrites(ms: number): SnapshotFs {
   };
 }
 
-async function tempDataDir(t: TestContext) {
-  const dir = await fsp.mkdtemp(join(tmpdir(), 'pentice-bookings-test-'));
-  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-interface Reply {
-  status: number;
-  text: string;
-  json: any;
-}
-
-async function serve(t: TestContext, store: BookingStore) {
-  const server = createApp({ bookings: store }).listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  let closed = false;
-  const close = async () => {
-    if (closed) return;
-    closed = true;
-    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  };
-  t.after(close);
-  const address = server.address();
-  assert(address && typeof address === 'object');
-  const base = `http://127.0.0.1:${address.port}`;
-
-  const request = async (path: string, init?: RequestInit): Promise<Reply> => {
-    const res = await fetch(`${base}${path}`, init);
-    const text = await res.text();
-    const json = res.headers.get('content-type')?.includes('application/json') ? JSON.parse(text) : undefined;
-    return { status: res.status, text, json };
-  };
-  const post = (body: unknown) => request('/bookings', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  return { request, post, get: (path: string) => request(path), close };
-}
+const serve = (t: TestContext, store: BookingStore) => listen(t, createApp({ bookings: store }));
 
 test('POST /bookings stores a booking and pending delivery, returns 201 without the code; GET /:code omits the contact', async (t) => {
   const dataDir = await tempDataDir(t);
@@ -287,6 +236,18 @@ test('a failed snapshot write returns 500 and leaves no unsaved booking visible'
   const retry = await api.post({ reservationId: 'RES-2', guestContact: guest });
   assert.equal(retry.status, 201);
   assert.equal((await api.get('/CCCCC')).json.reservationId, 'RES-2');
+
+  // The same store instance keeps accepting mutations after the failure, without duplicates:
+  // one booking and one delivery per reservation, in memory and on disk, and a repeat is a 200.
+  const afterRetry = store.pendingDeliveries();
+  assert.deepEqual(afterRetry.map((d) => d.reservationId), ['RES-1', 'RES-2']);
+  assert.equal(store.findByCode('BBBBB'), undefined);
+  assert.equal((await api.post({ reservationId: 'RES-2', guestContact: guest })).status, 200);
+  assert.deepEqual(store.pendingDeliveries(), afterRetry);
+  const reopenedAfterRetry = await BookingStore.open({ dataDir });
+  assert.deepEqual(reopenedAfterRetry.pendingDeliveries(), afterRetry);
+  assert.equal(reopenedAfterRetry.findByCode('CCCCC')?.reservationId, 'RES-2');
+  assert.equal(reopenedAfterRetry.findByCode('BBBBB'), undefined);
 });
 
 test('when no unique code can be found, POST returns 500 and saves nothing', async (t) => {

@@ -1,15 +1,8 @@
 import { randomInt, randomUUID } from 'node:crypto';
-import * as fsp from 'node:fs/promises';
 import { join } from 'node:path';
+import { SerialQueue, isRecord, isText, nodeFs, readIfExists, replaceJson, type SnapshotFs } from './json-file.ts';
 
-/** The subset of node:fs/promises the store uses; injectable so tests can force write failures. */
-export interface SnapshotFs {
-  mkdir(path: string, options: { recursive: true }): Promise<unknown>;
-  readFile(path: string, encoding: 'utf8'): Promise<string>;
-  writeFile(path: string, data: string, options: { flag: 'wx'; flush: true }): Promise<void>;
-  rename(from: string, to: string): Promise<void>;
-  rm(path: string, options: { force: true }): Promise<void>;
-}
+export type { SnapshotFs } from './json-file.ts';
 
 export interface BookingStoreOptions {
   dataDir: string;
@@ -60,13 +53,13 @@ export function randomCode(): string {
 }
 
 /**
- * Bookings and their pending deliveries, kept in one JSON snapshot.
+ * Bookings and their pending deliveries, kept in one JSON snapshot. A delivery is removed once
+ * the guest receiver acknowledges it, so every delivery in the snapshot is pending.
  * Every mutation runs through a single in-process queue (the only writer), and the
  * in-memory state changes only after the new snapshot has replaced the old one on disk.
  * Assumes one process owns the data directory.
  */
 export class BookingStore {
-  readonly #dir: string;
   readonly #file: string;
   readonly #fs: SnapshotFs;
   readonly #generateCode: () => string;
@@ -74,10 +67,9 @@ export class BookingStore {
   #deliveries: PendingDelivery[];
   readonly #byReservation = new Map<string, Booking>();
   readonly #byCode = new Map<string, Booking>();
-  #queue: Promise<unknown> = Promise.resolve();
+  readonly #queue = new SerialQueue();
 
   private constructor(dir: string, fs: SnapshotFs, generateCode: () => string, snapshot: Snapshot) {
-    this.#dir = dir;
     this.#file = join(dir, SNAPSHOT_FILE);
     this.#fs = fs;
     this.#generateCode = generateCode;
@@ -86,20 +78,17 @@ export class BookingStore {
     for (const booking of snapshot.bookings) this.#index(booking);
   }
 
-  static async open({ dataDir, generateCode = randomCode, fs = fsp }: BookingStoreOptions): Promise<BookingStore> {
+  static async open({ dataDir, generateCode = randomCode, fs = nodeFs }: BookingStoreOptions): Promise<BookingStore> {
     await fs.mkdir(dataDir, { recursive: true });
     const file = join(dataDir, SNAPSHOT_FILE);
-    const text = await fs.readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return undefined;
-      throw error;
-    });
+    const text = await readIfExists(fs, file);
     const snapshot = text === undefined ? { version: 1 as const, bookings: [], deliveries: [] } : parseSnapshot(text, file);
     return new BookingStore(dataDir, fs, generateCode, snapshot);
   }
 
   /** Creates the booking and its pending delivery atomically, or reports an existing/conflicting one. */
   create(request: BookingRequest): Promise<CreateResult> {
-    return this.#serialize(async () => {
+    return this.#queue.run(async () => {
       const existing = this.#byReservation.get(request.reservationId);
       if (existing) {
         return existing.guestContact === request.guestContact
@@ -112,7 +101,7 @@ export class BookingStore {
       const delivery: PendingDelivery = { id: randomUUID(), reservationId: request.reservationId, status: 'pending', createdAt };
       const bookings = [...this.#bookings, booking];
       const deliveries = [...this.#deliveries, delivery];
-      await this.#write({ version: 1, bookings, deliveries });
+      await replaceJson(this.#fs, this.#file, { version: 1, bookings, deliveries } satisfies Snapshot);
 
       // Commit to memory only after the snapshot is on disk; a failed write leaves nothing visible.
       this.#bookings = bookings;
@@ -122,6 +111,26 @@ export class BookingStore {
     });
   }
 
+  /**
+   * Removes a pending delivery once the receiver has acknowledged it. Runs in the same queue as
+   * create(); if the snapshot cannot be saved this rejects and the delivery stays pending.
+   * Resolves false if the delivery is no longer pending.
+   */
+  completeDelivery(deliveryId: string): Promise<boolean> {
+    return this.#queue.run(async () => {
+      if (!this.#deliveries.some((delivery) => delivery.id === deliveryId)) return false;
+      const deliveries = this.#deliveries.filter((delivery) => delivery.id !== deliveryId);
+      await replaceJson(this.#fs, this.#file, { version: 1, bookings: this.#bookings, deliveries } satisfies Snapshot);
+      this.#deliveries = deliveries;
+      return true;
+    });
+  }
+
+  findByReservation(reservationId: string): Booking | undefined {
+    const booking = this.#byReservation.get(reservationId);
+    return booking && { ...booking };
+  }
+
   findByCode(code: string): Booking | undefined {
     const booking = this.#byCode.get(code);
     return booking && { ...booking };
@@ -129,12 +138,6 @@ export class BookingStore {
 
   pendingDeliveries(): PendingDelivery[] {
     return this.#deliveries.filter((delivery) => delivery.status === 'pending').map((delivery) => ({ ...delivery }));
-  }
-
-  #serialize<T>(mutation: () => Promise<T>): Promise<T> {
-    const result = this.#queue.then(mutation);
-    this.#queue = result.catch(() => undefined);
-    return result;
   }
 
   // Runs inside the serialized mutation, so the check and the save cannot interleave with another booking.
@@ -150,17 +153,6 @@ export class BookingStore {
   #index(booking: Booking) {
     this.#byReservation.set(booking.reservationId, booking);
     this.#byCode.set(booking.code, booking);
-  }
-
-  async #write(snapshot: Snapshot): Promise<void> {
-    const temp = join(this.#dir, `${SNAPSHOT_FILE}.${randomUUID()}.tmp`);
-    try {
-      await this.#fs.writeFile(temp, `${JSON.stringify(snapshot, null, 2)}\n`, { flag: 'wx', flush: true });
-      await this.#fs.rename(temp, this.#file);
-    } catch (error) {
-      await this.#fs.rm(temp, { force: true }).catch(() => undefined);
-      throw error;
-    }
   }
 }
 
@@ -202,12 +194,4 @@ function parseSnapshot(text: string, file: string): Snapshot {
     deliveries.push({ id: item.id, reservationId: item.reservationId, status: 'pending', createdAt: item.createdAt });
   }
   return { version: 1, bookings, deliveries };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isText(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0;
 }
