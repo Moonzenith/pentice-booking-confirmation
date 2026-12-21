@@ -1,0 +1,30 @@
+<h1>Booking Confirmation Delivery</h1>
+<p>Local demo with a simulated guest. Use synthetic data only.</p>
+<p id="connection" role="alert"></p>
+
+<section aria-labelledby="booking-title">
+  <h2 id="booking-title">1. Create a booking</h2>
+  <form novalidate>
+    <label>Reservation ID <input name="reservationId" value="RES-2001" autocomplete="off"></label>
+    <label>Guest contact <input name="guestContact" value="guest@example.test" autocomplete="off"></label>
+    <button>Create booking</button>
+  </form>
+  <p id="booking-status" role="status"></p>
+  <p id="booking-error" role="alert"></p>
+</section>
+
+<section aria-labelledby="controls-title">
+  <h2 id="controls-title">2. Simulate the guest</h2>
+  <label><input type="checkbox" name="offline"> Guest offline</label>
+  <label><input type="checkbox" name="dropNextAck"> Lose the next ACK (saves the confirmation, then drops the reply; resets itself)</label>
+  <p id="controls-error" role="alert"></p>
+</section>
+
+<section aria-labelledby="inbox-title">
+  <h2 id="inbox-title">3. Guest inbox</h2>
+  <p id="inbox-empty">No confirmations delivered.</p>
+  <table hidden>
+    <thead><tr><th scope="col">Reservation</th><th scope="col">Code</th><th scope="col">Received</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
