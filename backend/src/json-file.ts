@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as fsp from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
-/** The subset of node:fs/promises the stores use; injectable so tests can force write failures. */
+// Injectable I/O lets tests force a write failure.
 export interface SnapshotFs {
   mkdir(path: string, options: { recursive: true }): Promise<unknown>;
   readFile(path: string, encoding: 'utf8'): Promise<string>;
@@ -13,7 +13,6 @@ export interface SnapshotFs {
 
 export const nodeFs: SnapshotFs = fsp;
 
-/** The file's text, or undefined if it does not exist yet. */
 export async function readIfExists(fs: SnapshotFs, file: string): Promise<string | undefined> {
   try {
     return await fs.readFile(file, 'utf8');

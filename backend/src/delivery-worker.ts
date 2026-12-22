@@ -14,14 +14,12 @@ export interface CycleReport {
 
 export interface DeliveryWorkerOptions {
   store: BookingStore;
-  /** The guest receiver's delivery endpoint. */
   endpoint: URL;
   fetch?: Fetch;
   /** Clock for backoff decisions; tests inject a fake one. */
   now?: () => number;
   /** Pause between the end of one cycle and the start of the next. */
   pollIntervalMs?: number;
-  /** Per-attempt HTTP timeout. */
   timeoutMs?: number;
   /** Backoff after the first failure; doubles per consecutive failure up to maxDelayMs. */
   initialDelayMs?: number;
@@ -34,11 +32,7 @@ interface RetryState {
   nextAttemptAt: number;
 }
 
-/**
- * Sends pending deliveries to the guest receiver over HTTP, at least once each, until one
- * attempt gets a 204. The persisted delivery ID is the idempotency key on every attempt.
- * Retries have no attempt limit; backoff state is in memory, so a restart retries at once.
- */
+// Retry until 204 with the same persisted delivery ID. Backoff resets on restart.
 export class DeliveryWorker {
   readonly #store: BookingStore;
   readonly #endpoint: URL;
@@ -67,7 +61,6 @@ export class DeliveryWorker {
     this.#onAttempt = options.onAttempt ?? (() => undefined);
   }
 
-  /** Runs cycles until stop(); the next cycle is scheduled only after the previous one ends. */
   start(): void {
     if (this.#running) return;
     if (this.#shutdown.signal.aborted) this.#shutdown = new AbortController();
@@ -75,7 +68,7 @@ export class DeliveryWorker {
     this.#tick();
   }
 
-  /** Stops scheduling, aborts attempts in flight (their deliveries stay pending) and waits for the cycle to end. */
+  // Aborted attempts leave deliveries pending.
   async stop(): Promise<void> {
     this.#running = false;
     clearTimeout(this.#timer);
@@ -84,7 +77,7 @@ export class DeliveryWorker {
     await this.#cycle?.catch(() => undefined);
   }
 
-  /** One pass over the due deliveries. Called while a cycle is running, it joins that cycle. */
+  // Concurrent callers share the same cycle.
   runCycle(): Promise<CycleReport> {
     this.#cycle ??= this.#runCycle().finally(() => {
       this.#cycle = undefined;
@@ -110,8 +103,7 @@ export class DeliveryWorker {
 
     const now = this.#now();
     const due = pending.filter((delivery) => (this.#retries.get(delivery.id)?.nextAttemptAt ?? 0) <= now);
-    // Attempts run concurrently, each bounded by its own timeout, so one failing receiver
-    // response cannot hold up the others.
+    // A slow attempt delays the next cycle, not the other attempts in this one.
     const outcomes = await Promise.all(due.map((delivery) => this.#attempt(delivery)));
     const delivered = outcomes.filter((outcome) => outcome === 'delivered').length;
     return { attempted: due.length, delivered, failed: due.length - delivered };
@@ -121,7 +113,7 @@ export class DeliveryWorker {
     const { id: deliveryId, reservationId } = delivery;
     try {
       await this.#send(delivery);
-      // Only a 204 gets here. If this save fails, the delivery stays pending and is sent again.
+      // If this write fails after 204, the receiver must deduplicate the retry.
       await this.#store.completeDelivery(deliveryId);
       this.#retries.delete(deliveryId);
       this.#onAttempt({ deliveryId, reservationId, outcome: 'delivered' });
@@ -135,7 +127,6 @@ export class DeliveryWorker {
     }
   }
 
-  /** Resolves only on a 204; timeouts, network errors and any other status throw. */
   async #send(delivery: PendingDelivery): Promise<void> {
     const booking = this.#store.findByReservation(delivery.reservationId);
     if (!booking) throw new Error(`No booking for pending delivery ${delivery.id}`);

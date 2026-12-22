@@ -4,7 +4,6 @@ import { CODE_PATTERN } from './booking-store.ts';
 import { handleErrors } from './booking-routes.ts';
 import { SerialQueue, isRecord, isText, nodeFs, readIfExists, replaceJson, type SnapshotFs } from './json-file.ts';
 
-/** One confirmation as the simulated guest sees it. */
 export interface Confirmation {
   deliveryId: string;
   reservationId: string;
@@ -12,7 +11,7 @@ export interface Confirmation {
   receivedAt: string;
 }
 
-/** Simulation switches for demos and tests; kept in memory only. */
+// Simulation controls reset on restart.
 export interface ReceiverControls {
   /** Close every delivery connection without storing anything. */
   offline: boolean;
@@ -33,7 +32,7 @@ interface InboxSnapshot {
 const INBOX_FILE = 'guest-inbox.json';
 const MAX_KEY_LENGTH = 128;
 
-/** The guest's own durable inbox, separate from the booking snapshot, deduplicated by delivery ID. */
+// Keep guest deduplication state separate from sender state.
 export class GuestInbox {
   readonly #file: string;
   readonly #fs: SnapshotFs;
@@ -54,13 +53,12 @@ export class GuestInbox {
   }
 
   /** Resolves only after the confirmation is on disk; a repeated delivery ID changes nothing. */
-  record(message: Omit<Confirmation, 'receivedAt'>): Promise<'added' | 'duplicate'> {
+  record(message: Omit<Confirmation, 'receivedAt'>): Promise<void> {
     return this.#queue.run(async () => {
-      if (this.#confirmations.some((c) => c.deliveryId === message.deliveryId)) return 'duplicate';
+      if (this.#confirmations.some((c) => c.deliveryId === message.deliveryId)) return;
       const confirmations = [...this.#confirmations, { ...message, receivedAt: new Date().toISOString() }];
       await replaceJson(this.#fs, this.#file, { version: 1, confirmations } satisfies InboxSnapshot);
       this.#confirmations = confirmations;
-      return 'added';
     });
   }
 
@@ -69,12 +67,10 @@ export class GuestInbox {
   }
 }
 
-/** Local HTTP receiver that simulates the guest, plus its simulation controls. */
 export function guestRoutes(inbox: GuestInbox, controls: ReceiverControls) {
   const router = express.Router();
 
   router.post('/guest/inbox', (req, _res, next) => {
-    // Simulated outage: drop the connection before reading or storing anything.
     if (controls.offline) {
       req.socket.destroy();
       return;
@@ -90,7 +86,7 @@ export function guestRoutes(inbox: GuestInbox, controls: ReceiverControls) {
     }
     await inbox.record({ deliveryId, reservationId: body.reservationId, code: body.code });
     if (controls.dropNextAck) {
-      // Simulated lost ACK: the confirmation is already on disk, but the sender never sees 204.
+      // The inbox write succeeded; only the ACK is lost.
       controls.dropNextAck = false;
       req.socket.destroy();
       return;

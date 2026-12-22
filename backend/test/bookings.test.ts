@@ -237,8 +237,7 @@ test('a failed snapshot write returns 500 and leaves no unsaved booking visible'
   assert.equal(retry.status, 201);
   assert.equal((await api.get('/CCCCC')).json.reservationId, 'RES-2');
 
-  // The same store instance keeps accepting mutations after the failure, without duplicates:
-  // one booking and one delivery per reservation, in memory and on disk, and a repeat is a 200.
+  // The same store can retry after a failed write.
   const afterRetry = store.pendingDeliveries();
   assert.deepEqual(afterRetry.map((d) => d.reservationId), ['RES-1', 'RES-2']);
   assert.equal(store.findByCode('BBBBB'), undefined);

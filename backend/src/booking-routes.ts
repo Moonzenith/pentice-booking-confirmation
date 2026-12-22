@@ -8,7 +8,6 @@ const FIELDS = new Set(['reservationId', 'guestContact']);
 
 type ParseResult = { ok: true; request: BookingRequest } | { ok: false; issues: string[] };
 
-/** Validates and normalizes a POST body: both fields trimmed, contact lowercased, no other fields. */
 export function parseBookingRequest(body: unknown): ParseResult {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     return { ok: false, issues: ['body must be a JSON object'] };
@@ -42,7 +41,7 @@ export function bookingRoutes(store: BookingStore) {
       res.status(409).json({ error: 'reservation_conflict' });
       return;
     }
-    // Never include the code: the guest receives it only through delivery.
+    // The code is delivered out of band.
     res.status(result.outcome === 'created' ? 201 : 200).json({ reservationId: result.booking.reservationId });
   });
 
@@ -56,7 +55,7 @@ export function bookingRoutes(store: BookingStore) {
       res.status(404).json({ error: 'not_found' });
       return;
     }
-    // The code is a lookup key, not authorization: return synthetic booking details only, never the contact.
+    // The code is not authorization; omit guest contact details.
     res.json({ reservationId: booking.reservationId, code: booking.code, createdAt: booking.createdAt });
   });
 
@@ -65,13 +64,11 @@ export function bookingRoutes(store: BookingStore) {
 }
 
 export const handleErrors: ErrorRequestHandler = (error, _req, res, _next) => {
-  // express.json() rejects unreadable bodies with a 4xx status (malformed JSON 400, oversized 413).
   const status: unknown = error?.status ?? error?.statusCode;
   if (typeof status === 'number' && status >= 400 && status < 500) {
     res.status(status).json({ error: 'invalid_request', issues: [status === 413 ? 'request body is too large' : 'request body must be valid JSON'] });
     return;
   }
-  // Includes failed snapshot writes: nothing was committed, so the client must not see success.
   console.error(error);
   res.status(500).json({ error: 'internal_error' });
 };

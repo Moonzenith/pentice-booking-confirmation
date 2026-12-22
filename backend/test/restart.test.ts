@@ -6,20 +6,14 @@ import type { DeliveryAttempt } from '../src/delivery-worker.ts';
 import { startServer, type StartOptions } from '../src/start.ts';
 import { tempDataDir, waitFor } from './helpers.ts';
 
-// These tests restart the app inside one Node process: close() the running instance, then call
-// startServer() again on the same files. Nothing in memory is carried over, but this is an orderly
-// stop, not a killed process or a power loss.
+// Reopen the app from disk within one Node process; no process kill or power loss.
 
 const BOOKINGS = 'bookings.json';
 const INBOX = 'guest-inbox.json';
 
-/**
- * Worker options for the instance that gets stopped. Its clock is frozen, so after one failed
- * attempt the retry never comes due and cannot race the shutdown.
- */
+// Freeze the first worker's clock so a retry cannot race the shutdown.
 const oneAttemptOnly: StartOptions['worker'] = { now: () => 0, pollIntervalMs: 10 };
 
-/** Starts app instances on one data directory, exposing only HTTP and observed attempts. */
 async function restartable(t: TestContext) {
   // Teardown hooks run in registration order: stop the apps before removing their files.
   const running = new Set<() => Promise<void>>();
@@ -60,15 +54,13 @@ async function restartable(t: TestContext) {
     };
     return {
       attempts, sentKeys, call,
-      /** Stops the app and checks that it is really gone before anything reads its files. */
-      stop: async () => {
+        stop: async () => {
         await close();
         await assert.rejects(fetch(`${server.url}/healthz`), 'the stopped app no longer answers');
       },
     };
   };
 
-  /** The raw files, parsed without going through a store. */
   const readBookings = async () => JSON.parse(await readFile(join(dataDir, BOOKINGS), 'utf8'));
   const readInbox = async () => JSON.parse(await readFile(join(dataDir, INBOX), 'utf8'));
   return { dataDir, start, readBookings, readInbox };
@@ -120,8 +112,7 @@ test('restart after the guest saved the confirmation but the ACK was lost: the r
   assert.equal(first.attempts[0].outcome, 'failed', 'the sender saw no ACK');
   await first.stop();
 
-  // The window under test, confirmed on disk while nothing is running:
-  // the guest has the confirmation and the sender still has the delivery pending.
+  // On disk: the guest has the confirmation, but the sender still has a pending delivery.
   const before = await readBookings();
   const inboxBefore = await readInbox();
   assert.equal(before.deliveries.length, 1);

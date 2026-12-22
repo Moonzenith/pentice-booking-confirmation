@@ -49,10 +49,7 @@ interface HarnessOptions {
   timeoutMs?: number;
 }
 
-/**
- * Booking API and simulated guest receiver on one local HTTP server, plus a worker that the
- * test drives one cycle at a time with a fake clock (backoff: 1 s doubling, capped at 4 s).
- */
+// Real local HTTP; tests drive each retry cycle with a fake clock.
 async function harness(t: TestContext, options: HarnessOptions = {}) {
   // Teardown hooks run in registration order: stop the worker before closing the server and removing files.
   let stopWorker = async () => {};
@@ -98,7 +95,6 @@ async function harness(t: TestContext, options: HarnessOptions = {}) {
       assert.equal(reply.status, 200);
       return reply.json.confirmations;
     },
-    /** Resolves when the worker reports this outcome for the reservation. */
     attemptFor: (reservationId: string, outcome: DeliveryAttempt['outcome']) => new Promise<DeliveryAttempt>((resolve) => {
       const matches = (a: DeliveryAttempt) => a.reservationId === reservationId && a.outcome === outcome;
       const seen = attempts.find(matches);
@@ -263,6 +259,26 @@ test('if completing the delivery cannot be saved, it stays pending and the retry
   assert.equal((await h.confirmations()).length, 1);
   assert.deepEqual(h.store.pendingDeliveries(), []);
   assert.deepEqual(h.sentKeys, [delivery.id, delivery.id]);
+});
+
+test('completing an already completed delivery does not write the snapshot again', async (t) => {
+  const calls: string[] = [];
+  const fs: SnapshotFs = {
+    ...fsp,
+    writeFile: (...args: Parameters<SnapshotFs['writeFile']>) => { calls.push('writeFile'); return fsp.writeFile(...args); },
+    rename: (from, to) => { calls.push('rename'); return fsp.rename(from, to); },
+  };
+  const store = await BookingStore.open({ dataDir: await tempDataDir(t), fs });
+  await store.create({ reservationId: 'RES-1', guestContact: guest });
+  const [{ id }] = store.pendingDeliveries();
+
+  calls.length = 0;
+  await store.completeDelivery(id);
+  assert.deepEqual(calls, ['writeFile', 'rename'], 'the completion is saved');
+  assert.deepEqual(store.pendingDeliveries(), []);
+
+  await store.completeDelivery(id);
+  assert.deepEqual(calls, ['writeFile', 'rename'], 'the repeated call writes nothing');
 });
 
 test('the receiver persists before answering 204 and acknowledges a repeated delivery ID without a second confirmation', async (t) => {

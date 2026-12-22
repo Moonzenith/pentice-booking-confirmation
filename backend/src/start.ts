@@ -12,7 +12,6 @@ export interface StartOptions {
   worker?: Omit<DeliveryWorkerOptions, 'store' | 'endpoint'>;
 }
 
-/** Opens both stores, serves the API and the simulated guest, then starts the delivery worker. */
 export async function startServer({ dataDir, host, port, worker: workerOptions }: StartOptions) {
   const bookings = await BookingStore.open({ dataDir });
   const inbox = await GuestInbox.open({ dataDir });
@@ -21,7 +20,6 @@ export async function startServer({ dataDir, host, port, worker: workerOptions }
   await once(server, 'listening');
   const url = baseUrl(server.address() as AddressInfo);
 
-  // The worker reaches the receiver over real HTTP, like any remote guest endpoint.
   const worker = new DeliveryWorker({ onAttempt: logAttempt, ...workerOptions, store: bookings, endpoint: new URL('/guest/inbox', url) });
   worker.start();
 
@@ -34,7 +32,7 @@ export async function startServer({ dataDir, host, port, worker: workerOptions }
   };
 }
 
-/** Loopback URL for the bound address, so the worker can connect when listening on all interfaces. */
+// Use loopback for wildcard bind addresses.
 function baseUrl({ address, port }: AddressInfo) {
   const host = address === '0.0.0.0' ? '127.0.0.1' : address === '::' ? '[::1]' : address.includes(':') ? `[${address}]` : address;
   return `http://${host}:${port}`;

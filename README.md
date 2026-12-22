@@ -17,13 +17,13 @@ export DATA_DIR="$(mktemp -d)"
 npm start
 ```
 
-Open <http://127.0.0.1:3000> to try it in the browser: create a booking, switch the guest offline or lose its next ACK, and watch the guest inbox.
+Open <http://127.0.0.1:3000>. Switch the guest offline, create a booking, and confirm that the inbox stays empty. Turn on **Lose the next ACK**, bring the guest back online, and watch for one inbox entry. Click its code to look up the booking.
 
-- To see a restart, press Ctrl+C and run `npm start` again in the same terminal. The data is kept.
+- To see a restart, press Ctrl+C and run `npm start` again in the same terminal. Reuse the same `DATA_DIR` to keep the data.
 - To start over, repeat both commands.
 - If port 3000 is busy, use `PORT=3001 npm start` and change `BASE` below.
 
-**The same flow over HTTP.** In a second terminal, take the guest offline and create a synthetic booking:
+**Offline recovery over HTTP.** If you already used the browser demo, stop the app, then rerun the startup commands with a fresh `DATA_DIR`. In a second terminal, take the guest offline and create a synthetic booking:
 
 ```sh
 BASE=http://127.0.0.1:3000
@@ -77,7 +77,7 @@ node --test backend/test/restart.test.ts
 - **One simulated guest.** Every confirmation goes to the same inbox. The `/guest/*` routes exist only for the demo: they need no login and show every code.
 - **204 means saved.** The guest answers HTTP 204 only after the confirmation is on disk. A timeout, a network error or any other status counts as not delivered.
 - **Durable delivery ID.** Each booking gets one delivery ID, stored with it and sent as the `Idempotency-Key` on every attempt, including after a restart. The guest acknowledges a repeated ID without adding a second confirmation. A message can therefore be sent more than once but appears once.
-- **Repeated bookings.** The contact must look like an email address. It is trimmed and lowercased; the reservation ID is trimmed and case-sensitive. A new booking returns 201. The same data again returns 200 without creating another booking or queuing another delivery. The same ID with a different contact returns 409.
+- **Repeated bookings.** The contact gets a basic email-shape check, not address verification. It is trimmed and lowercased; the reservation ID is trimmed and case-sensitive. A new booking returns 201. The same data again returns 200 without creating another booking or queuing another delivery. The same ID with a different contact returns 409.
 - **Codes.** A code is five characters, A–Z and 0–9, and unique among stored bookings. Lookup is case-sensitive, so a lowercase code returns 404. The code finds a booking; it does not prove who is asking.
 - **Eventual connectivity.** Delivery needs the app and the guest to be running at the same time at some point. Until then the booking stays pending. Retries start after 500 ms, double up to 10 seconds, and never give up. After a restart, pending deliveries are tried again at once.
 
@@ -89,7 +89,7 @@ node --test backend/test/restart.test.ts
 - **Multi-instance coordination.** Several instances would need a shared database and a way to claim deliveries. Files with one writer keep the demo small.
 - **Guaranteed recovery from power loss.** File contents are flushed before the rename, but the directory is not, and power loss was not tested.
 - **Graceful draining on shutdown.** Stopping the app does not wait for active writes. A booking request that got no response can safely be sent again. An interrupted save can leave a `.tmp` file, which is ignored but not cleaned up. The `close()` function used by the tests does not wait for active writes either.
-- **Automated browser tests.** The page was checked in Chrome, but `npm test` covers only the backend and that the page is served.
+- **Automated browser tests.** Chrome was used for a separate smoke check. The 24 tests in `npm test` cover the backend, frontend serving, and reconnect polling with browser stubs.
 
 ## AI LOG
 
@@ -99,4 +99,4 @@ node --test backend/test/restart.test.ts
 
 ## TIME SPENT
 
-A little over one hour of active work through the working demo, estimated rather than timed. This includes design decisions, prompting, and review, and excludes unattended AI execution and breaks.
+A little over one hour of active work (estimate). This includes design decisions, prompting, and review, and excludes unattended AI execution and breaks.

@@ -11,7 +11,6 @@ export interface BookingStoreOptions {
   fs?: SnapshotFs;
 }
 
-/** A validated and normalized booking request. */
 export interface BookingRequest {
   reservationId: string;
   guestContact: string;
@@ -52,13 +51,7 @@ export function randomCode(): string {
   return code;
 }
 
-/**
- * Bookings and their pending deliveries, kept in one JSON snapshot. A delivery is removed once
- * the guest receiver acknowledges it, so every delivery in the snapshot is pending.
- * Every mutation runs through a single in-process queue (the only writer), and the
- * in-memory state changes only after the new snapshot has replaced the old one on disk.
- * Assumes one process owns the data directory.
- */
+// One process owns the data directory. One queue serializes writes to the shared snapshot.
 export class BookingStore {
   readonly #file: string;
   readonly #fs: SnapshotFs;
@@ -86,7 +79,6 @@ export class BookingStore {
     return new BookingStore(dataDir, fs, generateCode, snapshot);
   }
 
-  /** Creates the booking and its pending delivery atomically, or reports an existing/conflicting one. */
   create(request: BookingRequest): Promise<CreateResult> {
     return this.#queue.run(async () => {
       const existing = this.#byReservation.get(request.reservationId);
@@ -103,7 +95,7 @@ export class BookingStore {
       const deliveries = [...this.#deliveries, delivery];
       await replaceJson(this.#fs, this.#file, { version: 1, bookings, deliveries } satisfies Snapshot);
 
-      // Commit to memory only after the snapshot is on disk; a failed write leaves nothing visible.
+      // Publish the new state only after the rename succeeds.
       this.#bookings = bookings;
       this.#deliveries = deliveries;
       this.#index(booking);
@@ -111,18 +103,13 @@ export class BookingStore {
     });
   }
 
-  /**
-   * Removes a pending delivery once the receiver has acknowledged it. Runs in the same queue as
-   * create(); if the snapshot cannot be saved this rejects and the delivery stays pending.
-   * Resolves false if the delivery is no longer pending.
-   */
-  completeDelivery(deliveryId: string): Promise<boolean> {
+  // A failed save leaves the delivery pending for another attempt.
+  completeDelivery(deliveryId: string): Promise<void> {
     return this.#queue.run(async () => {
-      if (!this.#deliveries.some((delivery) => delivery.id === deliveryId)) return false;
       const deliveries = this.#deliveries.filter((delivery) => delivery.id !== deliveryId);
+      if (deliveries.length === this.#deliveries.length) return;
       await replaceJson(this.#fs, this.#file, { version: 1, bookings: this.#bookings, deliveries } satisfies Snapshot);
       this.#deliveries = deliveries;
-      return true;
     });
   }
 
@@ -137,10 +124,10 @@ export class BookingStore {
   }
 
   pendingDeliveries(): PendingDelivery[] {
-    return this.#deliveries.filter((delivery) => delivery.status === 'pending').map((delivery) => ({ ...delivery }));
+    return this.#deliveries.map((delivery) => ({ ...delivery }));
   }
 
-  // Runs inside the serialized mutation, so the check and the save cannot interleave with another booking.
+  // Check uniqueness under the same queue as the write.
   #unusedCode(): string {
     for (let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt++) {
       const code = this.#generateCode();
@@ -156,7 +143,7 @@ export class BookingStore {
   }
 }
 
-/** Refuses anything unexpected rather than starting empty and overwriting stored bookings. */
+// Refuse corrupt files rather than silently overwriting them.
 function parseSnapshot(text: string, file: string): Snapshot {
   const corrupt = (reason: string, cause?: unknown) => new Error(`Corrupt booking snapshot ${file}: ${reason}`, { cause });
   let data: unknown;

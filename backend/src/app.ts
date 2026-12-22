@@ -7,9 +7,7 @@ import { guestRoutes, type GuestInbox, type ReceiverControls } from './guest-rec
 const frontend = fileURLToPath(new URL('../../frontend/', import.meta.url));
 
 export interface AppOptions {
-  /** An opened store; server.ts always passes one. Without it only health and static files are served. */
   bookings?: BookingStore;
-  /** The simulated guest receiver under /guest/*; server.ts always passes one. */
   guest?: { inbox: GuestInbox; controls: ReceiverControls };
 }
 
@@ -19,7 +17,7 @@ export function createApp({ bookings, guest }: AppOptions = {}) {
   app.get('/healthz', (_req, res) => res.json({ status: 'ok' }));
   app.use(express.static(frontend));
   if (guest) app.use(guestRoutes(guest.inbox, guest.controls));
-  // After static files, so GET /:code never shadows a frontend asset.
+  // Serve assets before GET /:code.
   if (bookings) app.use(bookingRoutes(bookings));
   return app;
 }

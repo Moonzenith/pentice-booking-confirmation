@@ -1,6 +1,5 @@
 const REFRESH_MS = 1000;
 
-/** Reads a file that sits next to this module. */
 async function loadAsset(name) {
   const url = new URL(name, import.meta.url);
   const response = await fetch(url);
@@ -8,14 +7,13 @@ async function loadAsset(name) {
   return response.text();
 }
 
-// Loaded once per page, before the element is defined, so connecting it stays synchronous.
+// Load once before registering the component.
 const [html, css] = await Promise.all([loadAsset('./booking-demo.html'), loadAsset('./booking-demo.css')]);
 const template = document.createElement('template');
-template.innerHTML = html; // our own static file; user and server data is only ever added as text
+template.innerHTML = html; // Local template only; API values are rendered as text.
 const styles = new CSSStyleSheet();
 styles.replaceSync(css);
 
-/** Calls the API and returns { status, body }; throws an Error with a readable message otherwise. */
 async function api(path, method = 'GET', payload) {
   let response;
   try {
@@ -38,6 +36,7 @@ async function api(path, method = 'GET', payload) {
 
 class BookingDemo extends HTMLElement {
   #timer;
+  #connectionVersion = 0;
   #controlsVersion = 0;
   #shownInbox = '';
 
@@ -58,6 +57,7 @@ class BookingDemo extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this.#connectionVersion++; // Ignore late responses after disconnect or reconnect.
     clearTimeout(this.#timer);
   }
 
@@ -103,21 +103,22 @@ class BookingDemo extends HTMLElement {
   }
 
   async #refreshLoop() {
-    clearTimeout(this.#timer);
-    const version = this.#controlsVersion;
+    const connectionVersion = this.#connectionVersion;
+    const controlsVersion = this.#controlsVersion;
     const connection = this.#find('#connection');
     try {
       const [inbox, controls] = await Promise.all([api('/guest/inbox'), api('/guest/controls')]);
+      if (connectionVersion !== this.#connectionVersion) return;
       this.#showInbox(inbox.body.confirmations);
-      // Skip a reading taken before or during a change made here; it may already be out of date.
-      if (version === this.#controlsVersion) this.#showControls(controls.body);
+      // Do not apply a stale controls read after an edit.
+      if (controlsVersion === this.#controlsVersion) this.#showControls(controls.body);
       if (connection.textContent) connection.textContent = '';
     } catch (failure) {
+      if (connectionVersion !== this.#connectionVersion) return;
       const message = `Inbox not up to date. ${failure.message}`;
       if (connection.textContent !== message) connection.textContent = message;
     }
-    clearTimeout(this.#timer);
-    if (this.isConnected) this.#timer = setTimeout(() => this.#refreshLoop(), REFRESH_MS);
+    this.#timer = setTimeout(() => this.#refreshLoop(), REFRESH_MS);
   }
 
   #showControls(controls) {
@@ -137,7 +138,7 @@ class BookingDemo extends HTMLElement {
       const row = document.createElement('tr');
       for (const content of [reservationId, link, new Date(receivedAt).toLocaleString()]) {
         const cell = document.createElement('td');
-        cell.append(content); // strings become text nodes, never markup
+        cell.append(content);
         row.append(cell);
       }
       return row;
