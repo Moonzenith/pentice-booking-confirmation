@@ -128,12 +128,14 @@ export class DeliveryWorker {
   }
 
   async #send(delivery: PendingDelivery): Promise<void> {
+    // Read the contact for each attempt, so a retry uses the latest one.
     const booking = this.#store.findByReservation(delivery.reservationId);
     if (!booking) throw new Error(`No booking for pending delivery ${delivery.id}`);
+    const { reservationId, code, channel, guestContact, contactVersion } = booking;
     const response = await this.#fetch(this.#endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'idempotency-key': delivery.id },
-      body: JSON.stringify({ reservationId: booking.reservationId, code: booking.code }),
+      body: JSON.stringify({ reservationId, code, channel, guestContact, contactVersion }),
       signal: AbortSignal.any([AbortSignal.timeout(this.#timeoutMs), this.#shutdown.signal]),
     });
     await response.body?.cancel();

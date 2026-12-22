@@ -16,8 +16,8 @@ export function createApp({ bookings, guest }: AppOptions = {}) {
   app.disable('x-powered-by');
   app.get('/healthz', (_req, res) => res.json({ status: 'ok' }));
   app.use(express.static(frontend));
-  if (guest) app.use(guestRoutes(guest.inbox, guest.controls));
+  if (guest) app.use(guestRoutes(guest.inbox, guest.controls, bookings));
   // Serve assets before GET /:code.
-  if (bookings) app.use(bookingRoutes(bookings));
+  if (bookings) app.use(bookingRoutes(bookings, guest?.inbox));
   return app;
 }

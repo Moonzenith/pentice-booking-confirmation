@@ -3,11 +3,18 @@
 <p id="connection" role="alert"></p>
 
 <section aria-labelledby="booking-title">
-  <h2 id="booking-title">1. Create a booking</h2>
+  <h2 id="booking-title">1. Create a booking or change its contact</h2>
   <form novalidate>
     <label>Reservation ID <input name="reservationId" value="RES-2001" autocomplete="off"></label>
-    <label>Guest contact <input name="guestContact" value="guest@example.test" autocomplete="off"></label>
+    <label>Channel
+      <select name="channel">
+        <option value="email">Email</option>
+        <option value="sms">SMS</option>
+      </select>
+    </label>
+    <label>Guest contact (for SMS, use +12025550123) <input name="guestContact" value="guest@example.test" autocomplete="off"></label>
     <button>Create booking</button>
+    <button name="update">Update contact</button>
   </form>
   <p id="booking-status" role="status"></p>
   <p id="booking-error" role="alert"></p>
@@ -24,7 +31,7 @@
   <h2 id="inbox-title">3. Guest inbox</h2>
   <p id="inbox-empty">No confirmations delivered.</p>
   <table hidden>
-    <thead><tr><th scope="col">Reservation</th><th scope="col">Code</th><th scope="col">Received</th></tr></thead>
+    <thead><tr><th scope="col">Reservation</th><th scope="col">Code</th><th scope="col">Sent to</th><th scope="col">Received</th></tr></thead>
     <tbody></tbody>
   </table>
 </section>

@@ -16,7 +16,8 @@ label {
   margin-block: 0.5rem;
 }
 
-input:not([type=checkbox]) {
+input:not([type=checkbox]),
+select {
   display: block;
   box-sizing: border-box;
   width: 100%;
@@ -40,6 +41,11 @@ td {
   padding: 0.4rem;
   border-bottom: 1px solid #aaa;
   overflow-wrap: anywhere;
+}
+
+th,
+td a {
+  white-space: nowrap;
 }
 
 [role=alert] {

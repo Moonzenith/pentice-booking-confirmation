@@ -47,7 +47,7 @@ class BookingDemo extends HTMLElement {
       root.append(template.content.cloneNode(true));
       this.#find('form').addEventListener('submit', (event) => {
         event.preventDefault();
-        this.#createBooking(event.target);
+        this.#submitBooking(event.target, event.submitter);
       });
       for (const box of this.shadowRoot.querySelectorAll('[type=checkbox]')) {
         box.addEventListener('change', () => this.#setControl(box));
@@ -65,16 +65,21 @@ class BookingDemo extends HTMLElement {
     return this.shadowRoot.querySelector(selector);
   }
 
-  async #createBooking(form) {
+  async #submitBooking(form, button) {
     const status = this.#find('#booking-status');
     const error = this.#find('#booking-error');
-    const button = form.querySelector('button');
     status.textContent = '';
     error.textContent = '';
     button.disabled = true;
     try {
-      const { reservationId, guestContact } = form.elements;
-      const reply = await api('/bookings', 'POST', { reservationId: reservationId.value, guestContact: guestContact.value });
+      const reservationId = form.elements.reservationId.value.trim();
+      const contact = { channel: form.elements.channel.value, guestContact: form.elements.guestContact.value };
+      if (button.name === 'update') {
+        const { body } = await api(`/bookings/${encodeURIComponent(reservationId)}/contact`, 'PUT', contact);
+        status.textContent = `The pending confirmation for ${body.reservationId} will go to the new contact on the next attempt.`;
+        return;
+      }
+      const reply = await api('/bookings', 'POST', { reservationId, ...contact });
       status.textContent = reply.status === 201
         ? `${reply.body.reservationId} was booked. Its code will appear in the guest inbox once delivered.`
         : `${reply.body.reservationId} was already booked with the same data. Nothing new was created.`;
@@ -131,12 +136,13 @@ class BookingDemo extends HTMLElement {
     this.#shownInbox = serialized;
     this.#find('#inbox-empty').hidden = confirmations.length > 0;
     this.#find('table').hidden = confirmations.length === 0;
-    this.#find('tbody').replaceChildren(...confirmations.map(({ reservationId, code, receivedAt }) => {
+    this.#find('tbody').replaceChildren(...confirmations.map(({ reservationId, code, channel, guestContact, receivedAt }) => {
       const link = document.createElement('a');
       link.href = `/${encodeURIComponent(code)}`;
       link.textContent = code;
       const row = document.createElement('tr');
-      for (const content of [reservationId, link, new Date(receivedAt).toLocaleString()]) {
+      const sentTo = channel ? `${channel}: ${guestContact}` : 'not recorded';
+      for (const content of [reservationId, link, sentTo, new Date(receivedAt).toLocaleString()]) {
         const cell = document.createElement('td');
         cell.append(content);
         row.append(cell);

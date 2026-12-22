@@ -1,33 +1,57 @@
 import express, { type ErrorRequestHandler } from 'express';
-import { CODE_PATTERN, type BookingRequest, type BookingStore } from './booking-store.ts';
+import { CODE_PATTERN, type BookingRequest, type BookingStore, type Channel, type Contact } from './booking-store.ts';
+import type { GuestInbox } from './guest-receiver.ts';
+import { isRecord } from './json-file.ts';
 
 const RESERVATION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE = /^\+[1-9]\d{6,14}$/;
 const MAX_CONTACT_LENGTH = 254;
-const FIELDS = new Set(['reservationId', 'guestContact']);
 
-type ParseResult = { ok: true; request: BookingRequest } | { ok: false; issues: string[] };
+type ParseResult<T> = { ok: true; request: T } | { ok: false; issues: string[] };
 
-export function parseBookingRequest(body: unknown): ParseResult {
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    return { ok: false, issues: ['body must be a JSON object'] };
-  }
-  const fields = body as Record<string, unknown>;
-  const issues: string[] = [];
-  if (Object.keys(fields).some((key) => !FIELDS.has(key))) issues.push('only reservationId and guestContact are accepted');
+export function parseBookingRequest(body: unknown): ParseResult<BookingRequest> {
+  if (!isRecord(body)) return { ok: false, issues: ['body must be a JSON object'] };
+  const issues = unknownFieldIssues(body, ['reservationId', 'channel', 'guestContact']);
 
-  const reservationId = typeof fields.reservationId === 'string' ? fields.reservationId.trim() : '';
+  const reservationId = typeof body.reservationId === 'string' ? body.reservationId.trim() : '';
   if (!RESERVATION_ID.test(reservationId)) {
     issues.push('reservationId must be 1-64 letters, digits, "-" or "_", starting with a letter or digit');
   }
-  const guestContact = typeof fields.guestContact === 'string' ? fields.guestContact.trim().toLowerCase() : '';
-  if (guestContact.length > MAX_CONTACT_LENGTH || !EMAIL.test(guestContact)) {
-    issues.push(`guestContact must be an email address of at most ${MAX_CONTACT_LENGTH} characters`);
-  }
-  return issues.length > 0 ? { ok: false, issues } : { ok: true, request: { reservationId, guestContact } };
+  // Requests without a channel are email bookings.
+  const contact = parseContact(body.channel === undefined ? 'email' : body.channel, body.guestContact, issues);
+  return issues.length > 0 ? { ok: false, issues } : { ok: true, request: { reservationId, ...contact } };
 }
 
-export function bookingRoutes(store: BookingStore) {
+/** Unlike a booking, an update must name the channel. */
+function parseContactUpdate(body: unknown): ParseResult<Contact> {
+  if (!isRecord(body)) return { ok: false, issues: ['body must be a JSON object'] };
+  const issues = unknownFieldIssues(body, ['channel', 'guestContact']);
+  const contact = parseContact(body.channel, body.guestContact, issues);
+  return issues.length > 0 ? { ok: false, issues } : { ok: true, request: contact };
+}
+
+function unknownFieldIssues(body: Record<string, unknown>, accepted: string[]): string[] {
+  return Object.keys(body).every((key) => accepted.includes(key)) ? [] : [`only ${accepted.join(', ')} are accepted`];
+}
+
+/** Normalizes the contact; the result is valid only if nothing was added to `issues`. */
+function parseContact(channel: unknown, value: unknown, issues: string[]): Contact {
+  const guestContact = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (channel === 'email') {
+    if (guestContact.length > MAX_CONTACT_LENGTH || !EMAIL.test(guestContact)) {
+      issues.push(`guestContact must be an email address of at most ${MAX_CONTACT_LENGTH} characters`);
+    }
+  } else if (channel === 'sms') {
+    if (!PHONE.test(guestContact)) issues.push('guestContact must be a phone number in international format, such as +12025550123');
+  } else {
+    issues.push('channel must be "sms" or "email"');
+  }
+  return { channel: channel as Channel, guestContact };
+}
+
+/** The contact route needs the inbox, which decides whether a contact can still change. */
+export function bookingRoutes(store: BookingStore, inbox?: GuestInbox) {
   const router = express.Router();
 
   router.post('/bookings', express.json({ limit: '10kb' }), async (req, res) => {
@@ -44,6 +68,30 @@ export function bookingRoutes(store: BookingStore) {
     // The code is delivered out of band.
     res.status(result.outcome === 'created' ? 201 : 200).json({ reservationId: result.booking.reservationId });
   });
+
+  if (inbox) {
+    router.put('/bookings/:reservationId/contact', express.json({ limit: '10kb' }), async (req, res) => {
+      const parsed = parseContactUpdate(req.body);
+      if (!parsed.ok) {
+        res.status(400).json({ error: 'invalid_request', issues: parsed.issues });
+        return;
+      }
+      const { reservationId } = req.params;
+      if (!store.findByReservation(reservationId)) {
+        res.status(404).json({ error: 'not_found' });
+        return;
+      }
+      // No pending delivery means it was accepted and acknowledged.
+      const delivery = store.pendingDeliveries().find((item) => item.reservationId === reservationId);
+      const updated = delivery !== undefined
+        && await inbox.unlessAccepted(delivery.id, () => store.updateContact(delivery.id, parsed.request));
+      if (!updated) {
+        res.status(409).json({ error: 'already_accepted' });
+        return;
+      }
+      res.json({ reservationId });
+    });
+  }
 
   router.get('/:code', (req, res, next) => {
     if (!CODE_PATTERN.test(req.params.code)) {

@@ -11,12 +11,37 @@ export interface BookingStoreOptions {
   fs?: SnapshotFs;
 }
 
-export interface BookingRequest {
-  reservationId: string;
+export type Channel = 'sms' | 'email';
+
+export interface Contact {
+  channel: Channel;
   guestContact: string;
 }
 
-export interface Booking extends BookingRequest {
+/** The contact one attempt is addressed to; the version tells a current attempt from a stale one. */
+export interface Destination extends Contact {
+  contactVersion: number;
+}
+
+/** What one delivery attempt carries. Messages from before channels existed have no destination. */
+export interface DeliveryMessage extends Partial<Destination> {
+  deliveryId: string;
+  reservationId: string;
+  code: string;
+}
+
+/** Why the receiver refuses a first attempt; also the error it answers with. */
+export type Rejection = 'superseded' | 'delivery_mismatch';
+
+export interface BookingRequest {
+  reservationId: string;
+  guestContact: string;
+  /** Defaults to email. */
+  channel?: Channel;
+}
+
+export interface Booking extends Destination {
+  reservationId: string;
   code: string;
   createdAt: string;
 }
@@ -44,6 +69,19 @@ export const CODE_PATTERN = /^[A-Z0-9]{5}$/;
 const CODE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 const MAX_CODE_ATTEMPTS = 20;
 const SNAPSHOT_FILE = 'bookings.json';
+const FIRST_CONTACT_VERSION = 1;
+
+export function isChannel(value: unknown): value is Channel {
+  return value === 'sms' || value === 'email';
+}
+
+export function isContactVersion(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= FIRST_CONTACT_VERSION;
+}
+
+function sameContact(a: Contact, b: Contact): boolean {
+  return a.channel === b.channel && a.guestContact === b.guestContact;
+}
 
 export function randomCode(): string {
   let code = '';
@@ -79,18 +117,18 @@ export class BookingStore {
     return new BookingStore(dataDir, fs, generateCode, snapshot);
   }
 
-  create(request: BookingRequest): Promise<CreateResult> {
+  create({ reservationId, guestContact, channel = 'email' }: BookingRequest): Promise<CreateResult> {
     return this.#queue.run(async () => {
-      const existing = this.#byReservation.get(request.reservationId);
+      const existing = this.#byReservation.get(reservationId);
       if (existing) {
-        return existing.guestContact === request.guestContact
+        return sameContact(existing, { channel, guestContact })
           ? { outcome: 'existing', booking: { ...existing } }
           : { outcome: 'conflict' };
       }
 
       const createdAt = new Date().toISOString();
-      const booking: Booking = { ...request, code: this.#unusedCode(), createdAt };
-      const delivery: PendingDelivery = { id: randomUUID(), reservationId: request.reservationId, status: 'pending', createdAt };
+      const booking: Booking = { reservationId, channel, guestContact, contactVersion: FIRST_CONTACT_VERSION, code: this.#unusedCode(), createdAt };
+      const delivery: PendingDelivery = { id: randomUUID(), reservationId, status: 'pending', createdAt };
       const bookings = [...this.#bookings, booking];
       const deliveries = [...this.#deliveries, delivery];
       await replaceJson(this.#fs, this.#file, { version: 1, bookings, deliveries } satisfies Snapshot);
@@ -113,6 +151,38 @@ export class BookingStore {
     });
   }
 
+  /**
+   * Changes the contact of a pending delivery, keeping its code and delivery ID. Returns false if it is no longer pending.
+   * Call it through GuestInbox.unlessAccepted, which keeps it from racing the receiver's acceptance.
+   */
+  updateContact(deliveryId: string, contact: Contact): Promise<boolean> {
+    return this.#queue.run(async () => {
+      const booking = this.#pendingBooking(deliveryId);
+      if (!booking) return false;
+      if (sameContact(booking, contact)) return true;
+
+      const updated: Booking = { ...booking, ...contact, contactVersion: booking.contactVersion + 1 };
+      const bookings = this.#bookings.map((item) => item === booking ? updated : item);
+      await replaceJson(this.#fs, this.#file, { version: 1, bookings, deliveries: this.#deliveries } satisfies Snapshot);
+      this.#bookings = bookings;
+      this.#index(updated);
+      return true;
+    });
+  }
+
+  /** Compares a first attempt with its pending booking; undefined means everything matches. */
+  findRejection({ deliveryId, reservationId, code, channel, guestContact, contactVersion }: DeliveryMessage): Rejection | undefined {
+    const booking = this.#pendingBooking(deliveryId);
+    if (!booking || contactVersion === undefined) return 'delivery_mismatch';
+    if (contactVersion < booking.contactVersion) return 'superseded';
+    const matches = contactVersion === booking.contactVersion
+      && channel === booking.channel
+      && guestContact === booking.guestContact
+      && reservationId === booking.reservationId
+      && code === booking.code;
+    return matches ? undefined : 'delivery_mismatch';
+  }
+
   findByReservation(reservationId: string): Booking | undefined {
     const booking = this.#byReservation.get(reservationId);
     return booking && { ...booking };
@@ -125,6 +195,11 @@ export class BookingStore {
 
   pendingDeliveries(): PendingDelivery[] {
     return this.#deliveries.map((delivery) => ({ ...delivery }));
+  }
+
+  #pendingBooking(deliveryId: string): Booking | undefined {
+    const delivery = this.#deliveries.find((item) => item.id === deliveryId);
+    return delivery && this.#byReservation.get(delivery.reservationId);
   }
 
   // Check uniqueness under the same queue as the write.
@@ -160,14 +235,18 @@ function parseSnapshot(text: string, file: string): Snapshot {
   const reservationIds = new Set<string>();
   const codes = new Set<string>();
   for (const item of data.bookings) {
-    if (!isRecord(item) || !isText(item.reservationId) || !isText(item.guestContact) || !isText(item.createdAt)
+    if (!isRecord(item)) throw corrupt('invalid booking record');
+    // Records saved before channels existed are email bookings whose contact never changed.
+    const { channel = 'email', contactVersion = FIRST_CONTACT_VERSION } = item;
+    if (!isText(item.reservationId) || !isText(item.guestContact) || !isText(item.createdAt)
+      || !isChannel(channel) || !isContactVersion(contactVersion)
       || typeof item.code !== 'string' || !CODE_PATTERN.test(item.code)) {
       throw corrupt('invalid booking record');
     }
     if (reservationIds.has(item.reservationId) || codes.has(item.code)) throw corrupt('duplicate reservation ID or code');
     reservationIds.add(item.reservationId);
     codes.add(item.code);
-    bookings.push({ reservationId: item.reservationId, guestContact: item.guestContact, code: item.code, createdAt: item.createdAt });
+    bookings.push({ reservationId: item.reservationId, channel, guestContact: item.guestContact, contactVersion, code: item.code, createdAt: item.createdAt });
   }
 
   const deliveries: PendingDelivery[] = [];
